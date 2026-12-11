@@ -1,5 +1,10 @@
 # Changelog
 
+## [v1.2.2](https://github.com/risantos/release-test/releases/tag/v1.2.2) (2026-12-11)
+
+- chore(deps): bump actions/setup-node from 7.1.0 to 7.2.0 in the github-actions group [\#36](https://github.com/risantos/release-test/pull/36) ([dependabot](https://github.com/apps/dependabot))
+- chore(deps-dev): bump the dev-dependencies group across 1 directory with 3 updates [\#35](https://github.com/risantos/release-test/pull/35) ([dependabot](https://github.com/apps/dependabot))
+
 ## [v1.2.1](https://github.com/risantos/release-test/releases/tag/v1.2.1) (2026-11-17)
 
 - ci: use a single release-it config selected by CLI flags [\#32](https://github.com/risantos/release-test/pull/32) ([risantos](https://github.com/risantos))
