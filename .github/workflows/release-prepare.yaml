@@ -44,8 +44,21 @@ jobs:
           # No dependency cache in a job with a write token (cache poisoning).
           package-manager-cache: false
 
+      # yamlfmt is not an apt package, and the `yamlfmt` snap is an unrelated tool, so install the release binary.
+      # Dependabot does not track this pin: take a new version and the SHA-256 of its Linux_x86_64 archive from the release's checksums.txt.
       - name: Install `yamlfmt`
-        run: sudo snap install yamlfmt
+        env:
+          YAMLFMT_SHA256: 1f300d9257b232bb3b541d7fb1b0e6b3c121bcbab381c86cd38cb8722be8a566
+          YAMLFMT_VERSION: 0.21.0
+        run: |
+          archive="yamlfmt_${YAMLFMT_VERSION}_Linux_x86_64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/google/yamlfmt/releases/download/v${YAMLFMT_VERSION}/${archive}"
+          echo "${YAMLFMT_SHA256}  ${archive}" | sha256sum --check
+          mkdir -p yamlfmt
+          tar -xzf "$archive" -C yamlfmt yamlfmt
+          echo "$RUNNER_TEMP/yamlfmt" >> "$GITHUB_PATH"
 
     - name: Install dependencies
       run: npm ci
