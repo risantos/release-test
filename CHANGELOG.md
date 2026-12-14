@@ -1,5 +1,9 @@
 # Changelog
 
+## [v1.3.0](https://github.com/risantos/release-test/releases/tag/v1.3.0) (2026-12-14)
+
+- Summarize active releases and rename the release workflows [\#38](https://github.com/risantos/release-test/pull/38) ([risantos](https://github.com/risantos))
+
 ## [v1.2.2](https://github.com/risantos/release-test/releases/tag/v1.2.2) (2026-12-11)
 
 - chore(deps): bump actions/setup-node from 7.1.0 to 7.2.0 in the github-actions group [\#36](https://github.com/risantos/release-test/pull/36) ([dependabot](https://github.com/apps/dependabot))
