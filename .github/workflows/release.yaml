@@ -4,7 +4,7 @@ name: Release | Publish
 on:
   push:
     tags:
-      - 'v*'
+    - 'v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -36,119 +36,119 @@ jobs:
       pull-requests: write
 
     steps:
-      # Setup Node does not read the repository (no dependency cache), so it runs while the checkout runs.
-      - parallel:
-          - name: Checkout tag
-            uses: actions/checkout@v7.0.1
-            with:
-              ref: refs/tags/${{ env.TAG }}
-              fetch-depth: 0
-              # Only the Release step gets git credentials, so the install scripts cannot use the write token.
-              persist-credentials: false
+    # Setup Node does not read the repository (no dependency cache), so it runs while the checkout runs.
+    - parallel:
+      - name: Checkout tag
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          # Only the Release step gets git credentials, so the install scripts cannot use the write token.
+          persist-credentials: false
 
-          - name: Setup Node
-            uses: actions/setup-node@v7.2.0
-            with:
-              node-version: 26
-              # No dependency cache in a job with an OIDC token and a write token (cache poisoning).
-              package-manager-cache: false
-              registry-url: 'https://registry.npmjs.org'
+      - name: Setup Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+          # No dependency cache in a job with an OIDC token and a write token (cache poisoning).
+          package-manager-cache: false
+          registry-url: 'https://registry.npmjs.org'
 
-      # The checks run before any dependency is installed.
-      - name: Check tag
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    # The checks run before any dependency is installed.
+    - name: Check tag
+      env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        # Stable versions only: pre-releases are off for now.
+        if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          echo "::error title=Invalid tag::$TAG is not v<major>.<minor>.<patch>"
+          exit 1
+        fi
+
+        if ! git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"; then
+          echo "::error title=Tag not on $DEFAULT_BRANCH::The commit of $TAG is not on $DEFAULT_BRANCH"
+          exit 1
+        fi
+
+        version=$(jq -r .version package.json)
+
+        if [[ "$version" != "${TAG#v}" ]]; then
+          echo "::error title=Version mismatch::package.json has $version, but the tag is $TAG"
+          exit 1
+        fi
+
+    # The registry and GitHub checks do not depend on each other.
+    - parallel:
+      - name: Check npm registry
+        id: registry
         run: |
-          # Stable versions only: pre-releases are off for now.
-          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error title=Invalid tag::$TAG is not v<major>.<minor>.<patch>"
-            exit 1
-          fi
-
-          if ! git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"; then
-            echo "::error title=Tag not on $DEFAULT_BRANCH::The commit of $TAG is not on $DEFAULT_BRANCH"
-            exit 1
-          fi
-
+          name=$(jq -r .name package.json)
           version=$(jq -r .version package.json)
 
-          if [[ "$version" != "${TAG#v}" ]]; then
-            echo "::error title=Version mismatch::package.json has $version, but the tag is $TAG"
-            exit 1
+          if [[ "$(npm view "$name@$version" version 2> /dev/null)" == "$version" ]]; then
+            echo "::notice title=Already on npm::$name@$version is already published"
+            echo "published=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # The registry and GitHub checks do not depend on each other.
-      - parallel:
-          - name: Check npm registry
-            id: registry
-            run: |
-              name=$(jq -r .name package.json)
-              version=$(jq -r .version package.json)
-
-              if [[ "$(npm view "$name@$version" version 2> /dev/null)" == "$version" ]]; then
-                echo "::notice title=Already on npm::$name@$version is already published"
-                echo "published=true" >> "$GITHUB_OUTPUT"
-              fi
-
-          - name: Check GitHub release
-            id: github
-            env:
-              GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-            run: |
-              if gh release view "$TAG" > /dev/null 2>&1; then
-                echo "::notice title=Already on GitHub::Release $TAG already exists"
-                echo "exists=true" >> "$GITHUB_OUTPUT"
-              fi
-
-      # A private package is not published to npm.
-      - name: Plan release
-        id: plan
+      - name: Check GitHub release
+        id: github
         env:
-          EXISTS: ${{ steps.github.outputs.exists }}
-          PUBLISHED: ${{ steps.registry.outputs.published }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          npm=true
-          github=true
-
-          if [[ "$PUBLISHED" == "true" || "$(jq -r '.private // false' package.json)" == "true" ]]; then
-            npm=false
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice title=Already on GitHub::Release $TAG already exists"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           fi
 
-          if [[ "$EXISTS" == "true" ]]; then
-            github=false
-          fi
+    # A private package is not published to npm.
+    - name: Plan release
+      id: plan
+      env:
+        EXISTS: ${{ steps.github.outputs.exists }}
+        PUBLISHED: ${{ steps.registry.outputs.published }}
+      run: |
+        npm=true
+        github=true
 
-          echo "npm=$npm" >> "$GITHUB_OUTPUT"
-          echo "github=$github" >> "$GITHUB_OUTPUT"
+        if [[ "$PUBLISHED" == "true" || "$(jq -r '.private // false' package.json)" == "true" ]]; then
+          npm=false
+        fi
 
-      - name: Install dependencies
-        if: steps.plan.outputs.npm == 'true' || steps.plan.outputs.github == 'true'
-        run: npm ci
+        if [[ "$EXISTS" == "true" ]]; then
+          github=false
+        fi
 
-      # One release-it run publishes to npm first, then creates the GitHub release if npm succeeded.
-      # `.release-it.ts` turns npm publish off by default; `--npm.publish` turns it on here.
-      # `--no-git` and `--no-hooks` skip the commit, tag and changelog steps of the prepare run.
-      # release-it takes the version from the checked-out tag, so the release always uses that tag.
-      - name: Release
-        if: steps.plan.outputs.npm == 'true' || steps.plan.outputs.github == 'true'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PLAN_GITHUB: ${{ steps.plan.outputs.github }}
-          PLAN_NPM: ${{ steps.plan.outputs.npm }}
-        run: |
-          # release-it fetches from the remote, even with `--no-git`.
-          gh auth setup-git --hostname github.com
+        echo "npm=$npm" >> "$GITHUB_OUTPUT"
+        echo "github=$github" >> "$GITHUB_OUTPUT"
 
-          args=(--ci --no-increment --no-git --no-hooks)
+    - name: Install dependencies
+      if: steps.plan.outputs.npm == 'true' || steps.plan.outputs.github == 'true'
+      run: npm ci
 
-          if [[ "$PLAN_NPM" == "true" ]]; then
-            args+=(--npm.publish)
-          else
-            args+=(--no-npm)
-          fi
+    # One release-it run publishes to npm first, then creates the GitHub release if npm succeeded.
+    # `.release-it.ts` turns npm publish off by default; `--npm.publish` turns it on here.
+    # `--no-git` and `--no-hooks` skip the commit, tag and changelog steps of the prepare run.
+    # release-it takes the version from the checked-out tag, so the release always uses that tag.
+    - name: Release
+      if: steps.plan.outputs.npm == 'true' || steps.plan.outputs.github == 'true'
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        PLAN_GITHUB: ${{ steps.plan.outputs.github }}
+        PLAN_NPM: ${{ steps.plan.outputs.npm }}
+      run: |
+        # release-it fetches from the remote, even with `--no-git`.
+        gh auth setup-git --hostname github.com
 
-          if [[ "$PLAN_GITHUB" != "true" ]]; then
-            args+=(--no-github)
-          fi
+        args=(--ci --no-increment --no-git --no-hooks)
 
-          npx release-it "${args[@]}"
+        if [[ "$PLAN_NPM" == "true" ]]; then
+          args+=(--npm.publish)
+        else
+          args+=(--no-npm)
+        fi
+
+        if [[ "$PLAN_GITHUB" != "true" ]]; then
+          args+=(--no-github)
+        fi
+
+        npx release-it "${args[@]}"
