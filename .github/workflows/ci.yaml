@@ -24,9 +24,6 @@ jobs:
         with:
           node-version: 26
 
-      - name: Install dependencies
-        run: sudo snap install yamlfmt
-
     - name: Update npm to match devEngines requirement
       run: npm install -g npm@^12
 
