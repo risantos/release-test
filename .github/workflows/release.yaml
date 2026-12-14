@@ -1,5 +1,6 @@
-name: Release
+name: Release | Publish
 
+# A GitHub App finds the runs of this workflow by its path, `.github/workflows/release.yaml`.
 on:
   push:
     tags:
@@ -119,10 +120,6 @@ jobs:
 
           echo "npm=$npm" >> "$GITHUB_OUTPUT"
           echo "github=$github" >> "$GITHUB_OUTPUT"
-
-      - name: Update npm to match devEngines requirement
-        if: steps.plan.outputs.npm == 'true' || steps.plan.outputs.github == 'true'
-        run: npm install -g npm@^12
 
       - name: Install dependencies
         if: steps.plan.outputs.npm == 'true' || steps.plan.outputs.github == 'true'
