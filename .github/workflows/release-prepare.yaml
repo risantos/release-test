@@ -1,4 +1,4 @@
-name: Release Prepare
+name: Release | Prepare
 
 on:
   workflow_dispatch:
@@ -44,9 +44,6 @@ jobs:
               # No dependency cache in a job with a write token (cache poisoning).
               package-manager-cache: false
 
-      - name: Update npm to match devEngines requirement
-        run: npm install -g npm@^12
-
       - name: Install dependencies
         run: npm ci
 
@@ -65,6 +62,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "branch=release/v$version" >> "$GITHUB_OUTPUT"
 
+      # One release at a time. When a release is active, the job summary shows it, and the job fails.
       - name: Check for an active release
         id: active
         env:
@@ -73,10 +71,58 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          url=$(gh pr list --base "$BASE" --head "$BRANCH" --state open --json url --jq '.[0].url // empty')
+          # Writes the rows of a summary table about a release PR.
+          summarize_pr() {
+            gh pr view "$1" --json number,title,url,headRefName,createdAt,reviewDecision,statusCheckRollup,body --jq '
+              def cell: gsub("\\|"; "\\|");
+              def check_state:
+                if .__typename == "CheckRun" then
+                  if .status != "COMPLETED" then "pending"
+                  elif (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "passed"
+                  else "failed" end
+                elif (.state | IN("PENDING", "EXPECTED")) then "pending"
+                elif .state == "SUCCESS" then "passed"
+                else "failed" end;
+              "| Pull request | [#\(.number) \(.title | cell)](\(.url)) |",
+              "| Branch | `\(.headRefName)` |",
+              "| Opened | \(.createdAt) |",
+              "| Reviews | \((.reviewDecision // "") | if . == "" then "no review rule" else ascii_downcase end) |",
+              "| Checks | \([.statusCheckRollup[] | check_state] | group_by(.) | map("\(length) \(.[0])") | join(", ") | if . == "" then "none" else . end) |",
+              "| Prepared by | \((.body | capture("Prepared by (?<link>\\[[^]]*\\]\\([^)]*\\))").link // "unknown") | cell) |"'
+          }
 
-          if [[ -n "$url" ]]; then
-            echo "::notice title=Release PR is open::$url"
+          # Writes the active release to the job summary, then fails the job.
+          fail() {
+            {
+              echo "## Release | Prepare cannot start \`v$VERSION\`"
+              echo
+              echo "$1"
+
+              if [[ -n "${2:-}" ]]; then
+                echo
+                echo "| | |"
+                echo "| --- | --- |"
+                summarize_pr "$2"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            echo "::error title=Active release::$1"
+            exit 1
+          }
+
+          number=$(gh pr list --base "$BASE" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+
+          # The release PR of this version is open already: there is nothing to do.
+          if [[ -n "$number" ]]; then
+            {
+              echo "## The release PR of \`v$VERSION\` is open"
+              echo
+              echo "| | |"
+              echo "| --- | --- |"
+              summarize_pr "$number"
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            echo "::notice title=Release PR is open::$(gh pr view "$number" --json url --jq .url)"
             echo "exists=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -85,18 +131,17 @@ jobs:
             --jq 'map(select(.headRefName | startswith("release/v")))[0].number // empty')
 
           if [[ -n "$number" ]]; then
-            echo "::error title=Release PR is open::Handle PR #$number first"
-            exit 1
+            fail "Another release is active. Merge or close its pull request first." "$number"
           fi
 
           if git ls-remote --exit-code origin "refs/heads/$BRANCH" > /dev/null; then
-            echo "::error title=Release branch exists::Branch $BRANCH exists without an open PR"
-            exit 1
+            fail "The branch \`$BRANCH\` exists, but no pull request is open for it. Delete the branch, or open a pull request from it."
           fi
 
           if git ls-remote --exit-code origin "refs/tags/v$VERSION" > /dev/null; then
-            echo "::error title=Release tag exists::Tag v$VERSION already exists"
-            exit 1
+            run=$(gh run list --workflow release.yaml --branch "v$VERSION" --limit 1 --json url,status,conclusion \
+              --jq '.[0] // empty | "[\(.status) \(.conclusion // "")](\(.url))"')
+            fail "The tag \`v$VERSION\` exists already. Its latest Release | Publish run: ${run:-none}."
           fi
 
       - name: Create release commit
@@ -112,6 +157,7 @@ jobs:
           npm run release -- --ci --no-github --no-npm.publish --increment="$VERSION"
 
       # GitHub holds the `pull_request` runs of a PR made with GITHUB_TOKEN: a person approves CI on the PR.
+      # A GitHub App merges the PR when it is approved and its checks pass, then tags the merge commit.
       - name: Open release PR
         if: steps.active.outputs.exists != 'true'
         env:
@@ -122,8 +168,15 @@ jobs:
         run: |
           git push origin "HEAD:refs/heads/$BRANCH"
 
-          # The PR body is the CHANGELOG.md section of this version.
-          awk '/^## \[/ { n++ } n == 1' CHANGELOG.md > "$RUNNER_TEMP/body.md"
+          # The PR body is the CHANGELOG.md section of this version, and a link to this run.
+          {
+            awk '/^## \[/ { n++ } n == 1' CHANGELOG.md
+            echo
+            echo "---"
+            echo
+            echo "Prepared by [Release | Prepare #$GITHUB_RUN_NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for @$GITHUB_ACTOR."
+          } > "$RUNNER_TEMP/body.md"
 
           url=$(gh pr create --base "$BASE" --head "$BRANCH" --title "Release \`v$VERSION\`" --body-file "$RUNNER_TEMP/body.md")
           echo "::notice title=Release PR opened::$url"
+          echo "Release | Prepare opened the release PR: $url" >> "$GITHUB_STEP_SUMMARY"
