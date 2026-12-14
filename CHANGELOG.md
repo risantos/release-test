@@ -1,5 +1,12 @@
 # Changelog
 
+## [v1.3.1](https://github.com/risantos/release-test/releases/tag/v1.3.1) (2026-12-14)
+
+- Fix invalid `yamlfmt` binary installation [\#44](https://github.com/risantos/release-test/pull/44) ([risantos](https://github.com/risantos))
+- Add missing `yamlfmt` installation to `release-prepare` workflow [\#43](https://github.com/risantos/release-test/pull/43) ([risantos](https://github.com/risantos))
+- Fix missing `yamlfmt` on CI [\#42](https://github.com/risantos/release-test/pull/42) ([risantos](https://github.com/risantos))
+- Add `yamlfmt` and `pre-commit` [\#40](https://github.com/risantos/release-test/pull/40) ([risantos](https://github.com/risantos))
+
 ## [v1.3.0](https://github.com/risantos/release-test/releases/tag/v1.3.0) (2026-12-14)
 
 - Summarize active releases and rename the release workflows [\#38](https://github.com/risantos/release-test/pull/38) ([risantos](https://github.com/risantos))
