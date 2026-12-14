@@ -1,5 +1,9 @@
 # Changelog
 
+## [v1.3.2](https://github.com/risantos/release-test/releases/tag/v1.3.2) (2026-12-14)
+
+- chore(deps-dev): bump the dev-dependencies group across 1 directory with 2 updates [\#41](https://github.com/risantos/release-test/pull/41) ([dependabot](https://github.com/apps/dependabot))
+
 ## [v1.3.1](https://github.com/risantos/release-test/releases/tag/v1.3.1) (2026-12-14)
 
 - Fix invalid `yamlfmt` binary installation [\#44](https://github.com/risantos/release-test/pull/44) ([risantos](https://github.com/risantos))
