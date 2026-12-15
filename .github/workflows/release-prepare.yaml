@@ -45,7 +45,7 @@ jobs:
           package-manager-cache: false
 
       # yamlfmt is not an apt package, and the `yamlfmt` snap is an unrelated tool, so install the release binary.
-      # Dependabot does not track this pin: take a new version and the SHA-256 of its Linux_x86_64 archive from the release's checksums.txt.
+      # Dependabot does not track the version: update it with its Linux_x86_64 SHA-256 from the release's checksums.txt.
       - name: Install `yamlfmt`
         env:
           YAMLFMT_SHA256: 1f300d9257b232bb3b541d7fb1b0e6b3c121bcbab381c86cd38cb8722be8a566
