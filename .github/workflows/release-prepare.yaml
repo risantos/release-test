@@ -1,5 +1,7 @@
 name: Release | Prepare
 
+# Two jobs, so that the code of the repository and its dependencies never runs with the write token: `prepare` makes
+# the release commit with a read token, and `open-pr` checks the commit, pushes it and opens the release PR.
 on:
   workflow_dispatch:
     inputs:
@@ -14,60 +16,74 @@ on:
 
 permissions: {}
 
+# One Release | Prepare at a time in the repository.
 concurrency:
-  group: release-prepare
+  group: release-prepare-${{ github.repository }}
   cancel-in-progress: false
 
 env:
+  # No git hook runs for the release commit and the push, even if a tool installs one.
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.hooksPath
+  GIT_CONFIG_VALUE_0: /dev/null
+  # npm runs no install script and no lifecycle script, such as `prepare` or `version`, also when `allowScripts` or an
+  # `.npmrc` of the repository allows them: this variable beats an `.npmrc`. Each npm install also has
+  # `--ignore-scripts`. `npm run release` still runs the `release` script, but not its `pre` and `post` scripts.
+  NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+  NPM_VERSION: '12.2.3'
+  # `.release-it.ts` reads it to write the CHANGELOG.
+  RELEASE_BASE_BRANCH: ${{ github.event.repository.default_branch }}
   VERSION_BUMP: ${{ inputs.VERSION_BUMP }}
 
 jobs:
+  # Runs release-it and the changelog generator, with their dependencies, so it has a read token only.
   prepare:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      # The active release check reads the Release | Publish runs of an existing tag.
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      exists: ${{ steps.active.outputs.exists }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
-      # Setup Node does not read the repository (no dependency cache), so it runs while the checkout runs.
+    # Setup Node does not read the repository (no dependency cache), so it runs while the checkout runs.
     - parallel:
       - name: Checkout default branch
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          # Only the steps that need the remote get git credentials.
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 26
-          # No dependency cache in a job with a write token (cache poisoning).
+          # No dependency cache in a release job (cache poisoning).
           package-manager-cache: false
 
-      # yamlfmt is not an apt package, and the `yamlfmt` snap is an unrelated tool, so install the release binary.
-      # Dependabot does not track the version: update it with its Linux_x86_64 SHA-256 from the release's checksums.txt.
-      - name: Install `yamlfmt`
-        env:
-          YAMLFMT_SHA256: 1f300d9257b232bb3b541d7fb1b0e6b3c121bcbab381c86cd38cb8722be8a566
-          YAMLFMT_VERSION: 0.21.0
-        run: |
-          archive="yamlfmt_${YAMLFMT_VERSION}_Linux_x86_64.tar.gz"
-          cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
-            "https://github.com/google/yamlfmt/releases/download/v${YAMLFMT_VERSION}/${archive}"
-          echo "${YAMLFMT_SHA256}  ${archive}" | sha256sum --check
-          mkdir -p yamlfmt
-          tar -xzf "$archive" -C yamlfmt yamlfmt
-          echo "$RUNNER_TEMP/yamlfmt" >> "$GITHUB_PATH"
+    # Node.js 26 comes with npm 11, and a repository can require npm 12 in `devEngines`. Install it outside the
+    # repository, so that `.npmrc` does not apply.
+    - name: Pin npm
+      working-directory: ${{ runner.temp }}
+      run: npm install -g npm@${{ env.NPM_VERSION }} --ignore-scripts
 
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --ignore-scripts
 
     - name: Get release version
       id: version
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
+        # release-it fetches from the remote. From here on, git gets the token of each step that has it in its
+        # environment (through gh), so the next steps can also read the remote refs.
+        gh auth setup-git --hostname github.com
+
         version=$(npm run --silent release -- --ci --no-github --no-npm.publish --increment="$VERSION_BUMP" --release-version)
 
         if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -167,32 +183,146 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         VERSION: ${{ steps.version.outputs.version }}
       run: |
+        base=$(git rev-parse HEAD)
+
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
         git switch --create "$BRANCH"
         npm run release -- --ci --no-github --no-npm.publish --increment="$VERSION"
 
+        # The bundle keeps the commit as it is, with its SHA. It needs the commit of the default branch that this job
+        # checked out.
+        mkdir "$RUNNER_TEMP/release-commit"
+        git bundle create "$RUNNER_TEMP/release-commit/release.bundle" "$base..HEAD"
+
+    - name: Upload release commit
+      if: steps.active.outputs.exists != 'true'
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: release-commit
+        path: ${{ runner.temp }}/release-commit/release.bundle
+        if-no-files-found: error
+        retention-days: 1
+
+  # Runs only git, jq and gh, so it can have the write token. The `prepare` job ran code of the dependencies, so this
+  # job trusts none of its outputs: it checks the version and the commit before it pushes.
+  open-pr:
+    needs: prepare
+    if: needs.prepare.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+    - name: Checkout default branch
+      uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        # Only the push gets git credentials.
+        persist-credentials: false
+
+    - name: Download release commit
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: release-commit
+        path: ${{ runner.temp }}/release-commit
+
+    # The release commit must be one commit on the default branch. It can change only CHANGELOG.md, and only the
+    # version of the package in package.json and its lockfile. Each of these files stays a regular file.
+    - name: Check release commit
+      env:
+        VERSION: ${{ needs.prepare.outputs.version }}
+      run: |
+        fail() {
+          echo "::error title=Unexpected release commit::$1"
+          exit 1
+        }
+
+        bundle="$RUNNER_TEMP/release-commit/release.bundle"
+        commit="refs/heads/release/v$VERSION"
+
+        if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          fail "'$VERSION' is not a version"
+        fi
+
+        # The bundle needs the commit that the prepare job checked out, so the default branch must not have moved.
+        if ! git bundle verify --quiet "$bundle"; then
+          fail "The default branch changed while Release | Prepare ran. Run Release | Prepare again."
+        fi
+
+        git fetch --quiet --no-tags "$bundle" "HEAD:$commit"
+
+        # `^@` gives all the parents, so a merge commit fails too.
+        if [[ "$(git rev-list --count "HEAD..$commit")" != 1 || "$(git rev-parse "$commit^@")" != "$(git rev-parse HEAD)" ]]; then
+          fail "It is not one commit on the default branch"
+        fi
+
+        # The version is the increment of the version on the default branch.
+        current=$(jq -r .version package.json)
+
+        if [[ ! "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+          fail "package.json on the default branch has the version '$current'"
+        fi
+
+        major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+
+        case "$VERSION_BUMP" in
+          major) expected="$((major + 1)).0.0" ;;
+          minor) expected="$major.$((minor + 1)).0" ;;
+          patch) expected="$major.$minor.$((patch + 1))" ;;
+          *) fail "'$VERSION_BUMP' is not patch, minor or major" ;;
+        esac
+
+        if [[ "$VERSION" != "$expected" || "$(git show "$commit:package.json" | jq -r .version)" != "$expected" ]]; then
+          fail "A $VERSION_BUMP increment of $current is $expected, but the release commit has $VERSION"
+        fi
+
+        # Each line is `:<old mode> <new mode> <old object> <new object> <status>`, a tab, and the path. A deleted file
+        # has the mode 000000, a symbolic link 120000, and an executable file 100755.
+        while IFS=$'\t' read -r meta file; do
+          read -r _ mode _ <<< "$meta"
+
+          if [[ "$mode" != 100644 ]]; then
+            fail "In the release commit, $file has the mode $mode, not 100644 (a regular file)"
+          fi
+
+          case "$file" in
+            CHANGELOG.md) continue ;;
+            package.json) filter='del(.version)' ;;
+            package-lock.json | npm-shrinkwrap.json) filter='del(.version, .packages[""].version)' ;;
+            *) fail "It changes $file. It can change only CHANGELOG.md, package.json and the lockfile." ;;
+          esac
+
+          # jq fails for a file that is not JSON, and gives no output for a file that is not on the default branch.
+          if ! old=$(git show "HEAD:$file" | jq -S "$filter") || ! new=$(git show "$commit:$file" | jq -S "$filter") ||
+            [[ -z "$old" || "$old" != "$new" ]]; then
+            fail "It changes more than the version in $file"
+          fi
+        done < <(git diff --raw --no-renames HEAD "$commit")
+
     # GitHub holds the `pull_request` runs of a PR made with GITHUB_TOKEN: a person approves CI on the PR.
     # A GitHub App merges the PR when it is approved and its checks pass, then tags the merge commit.
     - name: Open release PR
-      if: steps.active.outputs.exists != 'true'
       env:
         BASE: ${{ github.event.repository.default_branch }}
-        BRANCH: ${{ steps.version.outputs.branch }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        VERSION: ${{ steps.version.outputs.version }}
+        VERSION: ${{ needs.prepare.outputs.version }}
       run: |
-        git push origin "HEAD:refs/heads/$BRANCH"
+        branch="release/v$VERSION"
+
+        gh auth setup-git --hostname github.com
+        git push origin "refs/heads/$branch:refs/heads/$branch"
 
         # The PR body is the CHANGELOG.md section of this version, and a link to this run.
         {
-          awk '/^## \[/ { n++ } n == 1' CHANGELOG.md
+          git show "refs/heads/$branch:CHANGELOG.md" | awk '/^## \[/ { n++ } n == 1'
           echo
           echo "---"
           echo
           echo "Prepared by [Release | Prepare #$GITHUB_RUN_NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for @$GITHUB_ACTOR."
         } > "$RUNNER_TEMP/body.md"
 
-        url=$(gh pr create --base "$BASE" --head "$BRANCH" --title "Release \`v$VERSION\`" --body-file "$RUNNER_TEMP/body.md")
+        url=$(gh pr create --base "$BASE" --head "$branch" --title "Release \`v$VERSION\`" --body-file "$RUNNER_TEMP/body.md")
         echo "::notice title=Release PR opened::$url"
         echo "Release | Prepare opened the release PR: $url" >> "$GITHUB_STEP_SUMMARY"
